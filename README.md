@@ -60,6 +60,7 @@ python scraper.py --dry-run                     # jen výpis + souhrn, nic neukl
 python scraper.py --dry-run --max-price 25000   # test s jiným SEARCH_MAX_PRICE
 python scraper.py --seed                        # před 1. ostrým během: uloží všechna auta, bez e-mailu
 python scraper.py --seed --seen-file test.json  # seed do testovacího souboru (produkční stav nedotčen)
+python scraper.py --test-email                  # jen testovací e-mail přes Resend (bez scrapingu, seen_cars.json nedotčen)
 python scraper.py --headful                     # viditelné okno prohlížeče (debug)
 python scraper.py
 ```
@@ -71,6 +72,9 @@ V repozitáři nastav **Settings → Secrets and variables → Actions**:
 - `RESEND_API_KEY`
 - `TO_EMAIL` (např. `benackam3@gmail.com`)
 - `FROM_EMAIL` (`onboarding@resend.dev`)
+
+Odesílání ověříš lokálně přes `python scraper.py --test-email` (s vyplněným `.env`). Když chybí některá proměnná
+nebo Resend e-mail odmítne, skript vypíše příčinu a skončí s exit code 1.
 
 > S odesílatelem `onboarding@resend.dev` Resend doručuje jen na e-mail, pod kterým je založený Resend účet.
 

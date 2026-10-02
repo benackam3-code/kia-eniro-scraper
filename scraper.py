@@ -579,25 +579,56 @@ def build_email_html(cars: list[dict]) -> str:
 </body></html>"""
 
 
-def send_email(cars: list[dict]) -> None:
+def resend_send(subject: str, html_body: str, require_from: bool = False) -> dict:
+    """Odešle HTML e-mail přes Resend podle RESEND_API_KEY / TO_EMAIL / FROM_EMAIL."""
     import resend
 
     api_key = os.environ.get("RESEND_API_KEY")
     to_email = os.environ.get("TO_EMAIL")
-    from_email = os.environ.get("FROM_EMAIL") or "onboarding@resend.dev"
-    if not api_key or not to_email:
-        raise RuntimeError("Chybí RESEND_API_KEY nebo TO_EMAIL v proměnných prostředí.")
+    from_email = os.environ.get("FROM_EMAIL")
+    missing = [name for name, value in (("RESEND_API_KEY", api_key), ("TO_EMAIL", to_email),
+                                        ("FROM_EMAIL", from_email if require_from else "x")) if not value]
+    if missing:
+        raise RuntimeError(f"Chybí proměnné prostředí: {', '.join(missing)}")
 
     resend.api_key = api_key
-    tops = sum(1 for c in cars if c["category"] == "TOP NABÍDKA")
-    subject = f"Kia e-Niro: {len(cars)} nabídek" + (f" ({tops}× TOP)" if tops else "")
-    response = resend.Emails.send({
-        "from": from_email,
+    return resend.Emails.send({
+        "from": from_email or "onboarding@resend.dev",
         "to": [to_email],
         "subject": subject,
-        "html": build_email_html(cars),
+        "html": html_body,
     })
+
+
+def send_email(cars: list[dict]) -> None:
+    tops = sum(1 for c in cars if c["category"] == "TOP NABÍDKA")
+    subject = f"Kia e-Niro: {len(cars)} nabídek" + (f" ({tops}× TOP)" if tops else "")
+    response = resend_send(subject, build_email_html(cars))
     log(f"E-mail odeslán: {response}")
+
+
+def send_test_email() -> int:
+    """--test-email: jen ověří Resend konfiguraci, bez scrapingu a bez seen_cars.json."""
+    started = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    body = f"""<!doctype html>
+<html><body style="font-family:Arial,Helvetica,sans-serif;color:#111827;">
+  <h2>Kia e-Niro market watcher funguje.</h2>
+  <p>Toto je testovací zpráva odeslaná přes Resend.</p>
+  <p>Pokud tento e-mail vidíš, je správně nastaven:</p>
+  <ul><li>RESEND_API_KEY</li><li>FROM_EMAIL</li><li>TO_EMAIL</li><li>odesílání z GitHub Actions.</li></ul>
+  <p style="color:#999;font-size:12px;">Spuštěno: {html.escape(started)}</p>
+</body></html>"""
+    try:
+        response = resend_send("Kia e-Niro scraper – test e-mailu", body, require_from=True)
+    except RuntimeError as exc:  # chybějící proměnné
+        log(f"CHYBA: {exc}. Nastav je v .env (lokálně) nebo v GitHub Secrets.")
+        return 1
+    except Exception as exc:  # odmítnutí Resendem (špatný klíč, neověřená doména, ...)
+        log(f"CHYBA: Resend e-mail neodeslal: {type(exc).__name__}: {exc}")
+        return 1
+    log(f"Resend odpověď: {response}")
+    log("Testovací e-mail úspěšně odeslán.")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -721,7 +752,13 @@ def main() -> int:
     parser.add_argument("--seed", action="store_true",
                         help="uložit všechna nalezená auta do seen_cars.json bez e-mailu (před 1. ostrým během)")
     parser.add_argument("--seen-file", type=Path, help="jiný soubor stavu místo seen_cars.json (testy)")
+    parser.add_argument("--test-email", action="store_true",
+                        help="jen odešle testovací e-mail (má přednost, seen_cars.json nečte ani nemění)")
     args = parser.parse_args()
+
+    if args.test_email:
+        load_dotenv(BASE_DIR / ".env")
+        return send_test_email()
 
     global SEEN_FILE
     if args.seen_file:
