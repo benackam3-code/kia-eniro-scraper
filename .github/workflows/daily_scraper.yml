@@ -5,6 +5,12 @@ on:
     - cron: '12 8 * * *'
       timezone: 'Europe/Prague'
   workflow_dispatch:
+    inputs:
+      test_email:
+        description: "Send Resend test email only"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -38,9 +44,11 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           TO_EMAIL: ${{ secrets.TO_EMAIL }}
           FROM_EMAIL: ${{ secrets.FROM_EMAIL }}
-        run: python scraper.py
+        # Při plánovaném běhu je inputs.test_email prázdné -> vyhodnotí se jako false.
+        run: ${{ inputs.test_email && 'python scraper.py --test-email' || 'python scraper.py' }}
 
       - name: Commit updated seen_cars.json
+        if: ${{ !inputs.test_email }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
