@@ -1,0 +1,36 @@
+[
+  {
+    "id": "demo-top",
+    "title": "Kia e-Niro 64 kWh – ukázkový vůz A",
+    "price": 16500,
+    "mileage": 65000,
+    "year": 2021,
+    "country": "DE",
+    "battery_status": "64 kWh CONFIRMED",
+    "detail_status": "OK",
+    "features": {
+      "heat_pump": "ANO",
+      "ac_11kw": "ANO",
+      "service_history": "ANO",
+      "soh": "ANO"
+    },
+    "soh_value": "96 %"
+  },
+  {
+    "id": "demo-unknown",
+    "title": "Kia e-Niro – ukázkový vůz B s neúplnými údaji",
+    "price": 18500,
+    "mileage": 95000,
+    "year": 2020,
+    "country": "FR",
+    "battery_status": "64 kWh LIKELY",
+    "detail_status": "OK",
+    "features": {
+      "heat_pump": "NEZJIŠTĚNO",
+      "ac_11kw": "NEZJIŠTĚNO",
+      "service_history": "ANO",
+      "soh": "NEZJIŠTĚNO"
+    },
+    "soh_value": null
+  }
+]

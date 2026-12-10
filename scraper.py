@@ -11,6 +11,8 @@ Použití:
     python scraper.py                    # normální běh (uloží stav, pošle e-mail)
     python scraper.py --dry-run          # jen výpis, nic neukládá ani neposílá
     python scraper.py --dry-run --max-price 21000   # test s vyšším cenovým limitem
+    python scraper.py --dry-run --llm    # živé LLM vyhodnocení, bez e-mailu a uložení
+    python scraper.py --no-llm           # pouze lokální scoring
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ from urllib.parse import urlencode
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeout, sync_playwright
+
+from scoring import ANO, NE, NEZJISTENO, MAX_SCORE, score_listing
 
 # Windows konzole (cp1250) jinak padá na znacích jako "₂" v datech inzerátů.
 for _stream in (sys.stdout, sys.stderr):
@@ -81,20 +85,6 @@ SEARCH_FILTERS = {
 }
 MODEL_PATTERN = re.compile(r"niro", re.IGNORECASE)
 MAX_PAGES = 20  # AutoScout24 víc stránek stejně nezobrazí
-
-# Scoring - (horní hranice včetně, body); první vyhovující pásmo vyhrává.
-SCORING = {
-    "price": [(16_500, 4), (17_500, 3), (18_500, 2), (19_000, 1)],
-    "mileage": [(69_999, 3), (89_999, 2), (109_999, 1), (120_000, 0)],
-    "features": {"heat_pump": 2, "ac_11kw": 1, "service_history": 1, "soh": 2},
-}
-MAX_SCORE = (
-    SCORING["price"][0][1] + SCORING["mileage"][0][1] + sum(SCORING["features"].values())
-)  # = 13
-TOP_SCORE = 10
-INTERESTING_SCORE = 7
-
-ANO, NE, NEZJISTENO = "ANO", "NE", "NEZJIŠTĚNO"
 
 # Klíčová slova DE / EN / FR / IT / NL (regex, case-insensitive).
 # "yes" = potvrzení, "no" = výslovné popření. Nic nenalezeno -> NEZJIŠTĚNO.
@@ -442,26 +432,30 @@ def wrong_battery_label(listing: dict, text: str = "") -> str:
     return f"{low:g} kWh verze" if low else "baterie pod 60 kWh"
 
 
-def band_points(value: int | None, bands: list[tuple[int, int]]) -> int:
-    if value is None:
-        return 0
-    for upper, points in bands:
-        if value <= upper:
-            return points
-    return 0
+def score_candidates(candidates: list[dict], use_llm: bool = False) -> list[dict]:
+    """Ohodnotí nové/zlevněné vozy; při chybě API zachová funkční report."""
+    result = []
+    if use_llm and candidates:
+        from llm_scoring import BATCH_SIZE, analyze_listings
 
-
-def score_listing(listing: dict) -> None:
-    """Prioritní skóre 0-13. Body jen za POTVRZENÉ údaje (ANO)."""
-    score = band_points(listing.get("price"), SCORING["price"])
-    score += band_points(listing.get("mileage"), SCORING["mileage"])
-    for key, points in SCORING["features"].items():
-        if listing["features"].get(key) == ANO:
-            score += points
-    listing["score"] = score
-    listing["category"] = (
-        "TOP NABÍDKA" if score >= TOP_SCORE else "ZAJÍMAVÉ" if score >= INTERESTING_SCORE else "běžná nabídka"
-    )
+        for start in range(0, len(candidates), BATCH_SIZE):
+            batch = candidates[start:start + BATCH_SIZE]
+            try:
+                result.extend(analyze_listings(batch, trace=log))
+            except Exception as exc:
+                log(f"VAROVÁNÍ: LLM scoring selhal ({type(exc).__name__}), "
+                    f"pro tuto dávku {len(batch)} vozů používám lokální pravidla.")
+                for car in batch:
+                    score_listing(car)
+                    car["score_source"] = "local_fallback"
+                    result.append(car)
+    else:
+        for car in candidates:
+            score_listing(car)
+            car["score_source"] = "local"
+            result.append(car)
+    result.sort(key=lambda c: (-c["score"], c.get("price") or 10**9, c.get("mileage") or 10**9))
+    return result
 
 
 def is_alert(listing: dict) -> bool:
@@ -537,6 +531,11 @@ def build_email_html(cars: list[dict]) -> str:
         soh = e(car["soh_value"]) if car.get("soh_value") else tri_state(f["soh"])
         detail_color = "#16a34a" if car["detail_status"] == "OK" else "#dc2626"
         dealer = f'<br><span style="color:#666;">{e(car["dealer"])}</span>' if car.get("dealer") else ""
+        llm_html = (
+            f'<br><span style="font-size:12px;">LLM: {e(car["llm_comment"])}</span>'
+            if car.get("llm_comment") else ""
+        )
+        score_source = "LLM nástroj" if car.get("score_source") == "llm_tool" else "lokální pravidla"
         rows.append(f"""
         <tr style="background:{row_bg};">
           <td {cell}>{images}</td>
@@ -554,7 +553,8 @@ def build_email_html(cars: list[dict]) -> str:
             SoH / certifikát: {soh}</td>
           <td {cell}>{battery_html}</td>
           <td {cell} align="center"><b style="font-size:18px;">{car['score']}/{MAX_SCORE}</b><br>
-            <span style="color:{detail_color};font-size:12px;">detail: {e(car['detail_status'])}</span></td>
+            <span style="color:{detail_color};font-size:12px;">detail: {e(car['detail_status'])}</span><br>
+            <span style="font-size:12px;">scoring: {score_source}</span>{llm_html}</td>
           <td {cell}><a href="{e(car['url'])}" style="color:#2563eb;">Otevřít inzerát</a></td>
         </tr>""")
 
@@ -691,7 +691,6 @@ def scrape(seen: dict, filters: dict, headful: bool, stats: dict, seed: bool = F
                         excluded.add(listing["id"])
                         seen.pop(listing["id"], None)
                         continue
-                    score_listing(listing)
                     if listing.get("had_accident"):
                         log("    přeskočeno - podle detailu havarované")
                     else:
@@ -720,7 +719,6 @@ def scrape(seen: dict, filters: dict, headful: bool, stats: dict, seed: bool = F
         finally:
             browser.close()
 
-    report.sort(key=lambda c: (-c.get("score", 0), c.get("price") or 10**9, c.get("mileage") or 10**9))
     return report
 
 
@@ -754,6 +752,10 @@ def main() -> int:
     parser.add_argument("--seen-file", type=Path, help="jiný soubor stavu místo seen_cars.json (testy)")
     parser.add_argument("--test-email", action="store_true",
                         help="jen odešle testovací e-mail (má přednost, seen_cars.json nečte ani nemění)")
+    llm_flags = parser.add_mutually_exclusive_group()
+    llm_flags.add_argument("--llm", action="store_true",
+                          help="vynutit LLM scoring, i s --dry-run (vyžaduje OPENAI_API_KEY)")
+    llm_flags.add_argument("--no-llm", action="store_true", help="použít pouze lokální scoring")
     args = parser.parse_args()
 
     if args.test_email:
@@ -766,6 +768,14 @@ def main() -> int:
         log(f"Soubor stavu: {SEEN_FILE}")
 
     load_dotenv(BASE_DIR / ".env")
+    if args.llm and not args.seed and not os.environ.get("OPENAI_API_KEY"):
+        log("CHYBA: --llm vyžaduje OPENAI_API_KEY v .env nebo GitHub Actions Secrets.")
+        return 1
+    use_llm = not args.no_llm and not args.seed and (
+        args.llm or (not args.dry_run and bool(os.environ.get("OPENAI_API_KEY")))
+    )
+    if not args.seed:
+        log("Scoring: LLM API + Python nástroj." if use_llm else "Scoring: lokální pravidla (bez LLM API).")
     seen = load_seen()
     filters = dict(SEARCH_FILTERS)
     if args.max_price:
@@ -789,6 +799,7 @@ def main() -> int:
         log(f"Seed hotov: uloženo {len(seen)} aut do {SEEN_FILE.name}, e-mail neodeslán.")
         return 0
 
+    candidates = score_candidates(candidates, use_llm=use_llm)
     report = [c for c in candidates if is_alert(c)]
     watched = [c for c in candidates if not is_alert(c)]
     for car in report + watched:
@@ -798,6 +809,8 @@ def main() -> int:
             f"{car['seller_type']} | {car['status']} | WP {f['heat_pump']} | 11kW {f['ac_11kw']} | "
             f"servis {f['service_history']} | SoH {car.get('soh_value') or f['soh']} | "
             f"baterie {car['battery_status']} | detail {car['detail_status']}")
+        if car.get("llm_comment"):
+            log(f"  LLM: {car['llm_comment']}")
     print_summary(report, watched, stats)
 
     if args.dry_run:
